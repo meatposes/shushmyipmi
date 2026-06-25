@@ -1,0 +1,17 @@
+[Unit]
+Description=IPMI dynamic fan control
+After=systemd-modules-load.service
+Wants=systemd-modules-load.service
+
+[Service]
+Type=simple
+ExecStartPre=/sbin/modprobe ipmi_devintf ipmi_si
+ExecStartPre=/bin/sleep 30
+ExecStart=/usr/bin/python3 /usr/local/bin/ipmi-fan-control.py
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
