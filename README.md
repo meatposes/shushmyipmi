@@ -1,6 +1,6 @@
 # shushmyipmi
 
-Dynamic IPMI fan control daemon for Supermicro X10 1U servers.
+Dynamic IPMI fan control daemon for Supermicro servers.
 
 Replaces the BMC's aggressive default fan curve with a smooth thermal ramp,
 keeping the system quiet at idle while still responding to real load.
@@ -16,12 +16,16 @@ curve, detect and correct BMC overrides, and stay out of the way when things
 actually get hot.
 
 Developed and tested on:
-- **Board**: Supermicro X10DRU (dual socket Xeon E5 v4)
-- **OS**: Ubuntu 24.04
-- **GPU**: Intel Arc Pro B50
+- **Board**: Supermicro X10DRU (dual socket Xeon E5 v4), 1U, 2 fan zones
+  - **OS**: Ubuntu 24.04
+  - **GPU**: Intel Arc Pro B50
+- **Board**: Supermicro X11DPG-OT (SYS-4029GP-TRT, dual socket, GPU chassis), 4U, 4 fan zones
+  - **OS**: Ubuntu 26.04
+  - **GPU**: none yet (Intel, planned)
 
-May work on other X10-series boards. X9 boards use a different IPMI raw command
-scale (0x00–0xff) and will need adjustments.
+May work on other X10/X11-series boards. Zone count and idle floors vary by
+chassis — see `FAN_ZONES` in Configuration below. X9 boards use a different
+IPMI raw command scale (0x00–0xff) and will need adjustments.
 
 ---
 
@@ -81,8 +85,8 @@ All tunable values are at the top of `ipmi-fan-control.py`:
 
 | Variable | Default | Description |
 |---|---|---|
-| `MIN_SPEED` | `0x10` | Fan floor — never go below this |
-| `MAX_SPEED` | `0x64` | Fan ceiling |
+| `FAN_ZONES` | `[(0x00, 0x10), (0x01, 0x10)]` | List of `(zone_index, idle_floor)` tuples. One entry per fan zone the BMC exposes — probe with `ipmitool raw 0x30 0x70 0x66 0x00 <zone>` per index before assuming only 2 zones exist (some 4U/GPU chassis expose 4). Each zone can have its own floor. `MIN_SPEED` is derived as the lowest floor across all zones. |
+| `MAX_SPEED` | `0x64` | Fan ceiling, shared across all zones |
 | `RAMP_START_TEMP` | `50` | °C where ramp begins |
 | `RAMP_END_TEMP` | `70` | °C where ramp ends / panic begins |
 | `PANIC_TEMP` | `70` | °C threshold for panic mode |
@@ -129,9 +133,11 @@ sensors
 ## Troubleshooting
 
 **Fans spike to 100% on service restart**
-Normal — the BMC asserts full speed during any gap in control. The daemon
-corrects it after startup. The 30-second `ExecStartPre` sleep gives the BMC
-time to finish its own initialization before the daemon takes over.
+Should not happen — `ExecStartPre` asserts Full mode and idle fan speeds
+directly (matching `FAN_ZONES`) before the daemon even starts, so the BMC
+never gets a window to apply its own loud default curve. If you change
+`FAN_ZONES` in the script, update the matching `ipmitool` lines in
+`ipmi-fan-control.service` too — they're not read from the script.
 
 **BMC override detected warnings in logs**
 Expected occasionally. The BMC runs its own fan polling on a fixed schedule.

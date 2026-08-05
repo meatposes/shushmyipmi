@@ -6,7 +6,15 @@ Wants=systemd-modules-load.service
 [Service]
 Type=simple
 ExecStartPre=/sbin/modprobe ipmi_devintf ipmi_si
-ExecStartPre=/bin/sleep 30
+# Assert Full mode + idle fan speeds immediately so the BMC's own loud
+# default curve never gets a window to run before the daemon takes over.
+# Values here must match FAN_ZONES in ipmi-fan-control.py.
+ExecStartPre=/usr/bin/ipmitool raw 0x30 0x45 0x01 0x01
+ExecStartPre=/usr/bin/ipmitool raw 0x30 0x70 0x66 0x01 0x00 0x10
+ExecStartPre=/usr/bin/ipmitool raw 0x30 0x70 0x66 0x01 0x01 0x10
+ExecStartPre=/usr/bin/ipmitool raw 0x30 0x70 0x66 0x01 0x02 0x06
+ExecStartPre=/usr/bin/ipmitool raw 0x30 0x70 0x66 0x01 0x03 0x06
+ExecStartPre=/bin/sleep 5
 ExecStart=/usr/bin/python3 /usr/local/bin/ipmi-fan-control.py
 Restart=always
 RestartSec=10
