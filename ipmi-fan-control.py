@@ -25,8 +25,19 @@ log = logging.getLogger("ipmi-fan-control")
 
 # ── Configuration ─────────────────────────────────────────────────────────────
 
-MIN_SPEED       = 0x10   # Minimum fan speed (floor), never go below this
-MAX_SPEED       = 0x64   # Maximum fan speed (ceiling)
+MAX_SPEED       = 0x64   # Maximum fan speed (ceiling), shared across all zones
+
+# Fan zones: list of (zone_index, min_speed) tuples.
+# X10 1U boards typically have 2 zones (CPU=0x00, peripheral=0x01).
+# X11 4U/GPU chassis (e.g. X11DPG-OT / SYS-4029GP-TRT) can expose more —
+# probe with `ipmitool raw 0x30 0x70 0x66 0x00 <zone>` for each index before
+# assuming only 2 exist. Each zone can have its own idle floor.
+FAN_ZONES = [
+    (0x00, 0x10),   # CPU / system
+    (0x01, 0x10),   # CPU / system
+    (0x02, 0x06),   # GPU-designated, idle-only until GPUs installed
+    (0x03, 0x06),   # GPU-designated, idle-only until GPUs installed
+]
 RAMP_START_TEMP = 50     # °C — below this, fans run at MIN_SPEED
 RAMP_END_TEMP   = 70     # °C — above this, panic mode kicks in
 PANIC_TEMP      = 70     # °C — step up aggressively above this
@@ -36,6 +47,12 @@ DEADBAND        = 0x04   # Minimum change required to issue a new fan speed comm
 CHECK_INTERVAL  = 10     # Seconds between checks
 
 # ── IPMI helpers ──────────────────────────────────────────────────────────────
+
+# Lowest floor across all zones — the logical "idle" reference point that
+# current_speed is tracked against. Each zone clamps up to its own floor
+# when actually written (see set_fans), so a zone with a higher floor than
+# this just never gets commanded below it.
+MIN_SPEED = min(floor for _, floor in FAN_ZONES)
 
 current_speed = MIN_SPEED
 
@@ -50,14 +67,18 @@ def ipmitool(*args):
 
 def set_fans(speed):
     speed = max(MIN_SPEED, min(MAX_SPEED, speed))
-    ipmitool("raw", "0x30", "0x70", "0x66", "0x01", "0x00", hex(speed))
-    ipmitool("raw", "0x30", "0x70", "0x66", "0x01", "0x01", hex(speed))
-    log.info(f"Fan speed set to {hex(speed)}")
+    applied = {}
+    for zone, floor in FAN_ZONES:
+        zone_speed = max(floor, speed)
+        ipmitool("raw", "0x30", "0x70", "0x66", "0x01", hex(zone), hex(zone_speed))
+        applied[zone] = zone_speed
+    log.info(f"Fan speed target {hex(speed)} -> " + ", ".join(f"zone{hex(z)}={hex(s)}" for z, s in applied.items()))
     return speed
 
 def get_fan_speed_from_ipmi():
     try:
-        out = ipmitool("raw", "0x30", "0x70", "0x66", "0x00", "0x00")
+        zone, floor = FAN_ZONES[0]
+        out = ipmitool("raw", "0x30", "0x70", "0x66", "0x00", hex(zone))
         return int(out.strip(), 16)
     except Exception as e:
         log.error(f"Could not read fan speed from BMC: {e}")
@@ -98,8 +119,8 @@ def main():
     global current_speed
     log.info("Starting IPMI fan control daemon")
 
-    # Set fan mode ONCE at startup — Full mode (0x01) is the only mode on X10
-    # that reliably accepts zone speed overrides. Do NOT call this in the loop;
+    # Set fan mode ONCE at startup — Full mode (0x01) is the only mode that
+    # reliably accepts zone speed overrides. Do NOT call this in the loop;
     # it causes a momentary 100% fan spike every time it is issued.
     log.info("Setting Full mode (0x01) once at startup")
     ipmitool("raw", "0x30", "0x45", "0x01", "0x01")
@@ -115,7 +136,8 @@ def main():
         try:
             # Detect and correct BMC overrides without re-issuing mode command
             actual = get_fan_speed_from_ipmi()
-            if actual is not None and actual != current_speed:
+            expected = max(FAN_ZONES[0][1], current_speed)
+            if actual is not None and actual != expected:
                 log.warning(f"BMC override detected! Got {hex(actual)}, correcting to {hex(current_speed)}")
                 set_fans(current_speed)
 
